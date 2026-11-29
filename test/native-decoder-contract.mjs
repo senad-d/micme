@@ -167,6 +167,53 @@ test("a short endpoint uses native encoder context even when no preview ran", ()
 	assert.equal(events.at(-1).through, 16_000);
 });
 
+test("a compact endpoint retains both spoken occurrences without a preview", () => {
+	const pcm = voiced(4 * 16_000, [[0.55, 4000], [1.45, 4000], [3.9, 3000]]);
+	const events = invokeStub("endpoint-repeat", Buffer.concat([...frames(pcm, 2), finish]), true);
+	assert.equal(events.some(({ type }) => type === "partial"), false);
+	assert.deepEqual(events.filter(({ type }) => type === "final"), [
+		{ type: "final", from: 0, to: pcm.length / 2, text: " encore encore Okay." },
+	]);
+	assert.equal(events.at(-1).asrCalls, 1);
+	assert.equal(events.at(-1).through, pcm.length / 2);
+});
+
+test("draft encoder context grows with the input without spending the full budget on the first draft", () => {
+	const pcm = voiced(7 * 16_000, [[0.55, 2000], [5.1, 3000]]);
+	const input = Buffer.concat([...frames(pcm), finish]);
+	for (const fixture of ["preview-budget", "light-preview-budget"]) {
+		const events = invokeStub(fixture, input, true);
+		const previews = events.filter(({ type }) => type === "partial");
+		assert.equal(previews[0].text.trim(), "Grüß", fixture);
+		assert.equal(previews.at(-1).text.trim(), "Grüß Okay.", fixture);
+		assert.equal(events.find(({ type }) => type === "final").text.trim(), "Grüß Okay.", fixture);
+	}
+});
+
+test("rollover preserves the model-specific right context without losing words at the cut", () => {
+	const pcm = voiced(21 * 16_000, [[0.55, 2000], [18.7, 4000], [19.1, 4000]]);
+	const input = Buffer.concat([...frames(pcm, 2), finish]);
+	for (const fixture of ["light-rollover-budget", "rollover-budget"]) {
+		const finals = invokeStub(fixture, input, true).filter(({ type }) => type === "final");
+		assert.deepEqual(finals.map(({ text }) => text.trim()), ["Grüß encore", "encore"], fixture);
+		assert.equal(finals[0].to, finals[1].from, fixture);
+	}
+});
+
+test("a preview-enabled feed just before rollover leaves inference capacity for the first final", () => {
+	const pcm = voiced(21 * 16_000, [[0.55, 2000], [18.7, 4000], [19.1, 4000]]);
+	const before = 19 * 16_000 * 2;
+	const near = before + 8000;
+	const input = Buffer.concat([...frames(pcm.subarray(0, before), 2), feed(pcm.subarray(before, near)),
+		...frames(pcm.subarray(near)), finish]);
+	const events = invokeStub("timed", input, true);
+	const firstFinal = events.findIndex(({ type }) => type === "final");
+	assert.ok(firstFinal >= 0);
+	assert.equal(events.slice(0, firstFinal).some(({ type }) => type === "partial"), false);
+	assert.deepEqual(events.filter(({ type }) => type === "final").map(({ text }) => text.trim()), ["Grüß encore", "encore"]);
+	assert.equal(events.at(-1).through, pcm.length / 2);
+});
+
 test("the first preview after backlog uses recent audio without discarding the onset from finals", () => {
 	const pcm = voiced(15 * 16_000, [[0.55, 2000], [14.6, 3000]]);
 	const input = Buffer.concat([...frames(pcm.subarray(0, -8000), 2), feed(pcm.subarray(-8000)), finish]);

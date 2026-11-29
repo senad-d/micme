@@ -36,7 +36,10 @@ void whisper_free(whisper_context *ctx) { delete ctx; }
 int whisper_lang_id(const char *code) { return std::string_view(code) == "en" ? 0 : -1; }
 const char *whisper_lang_str(int id) { return id == 0 ? "en" : nullptr; }
 int whisper_is_multilingual(whisper_context *) { return 0; }
-int whisper_model_n_audio_layer(whisper_context *ctx) { return ctx->fixture == "light-anchor" ? 6 : 12; }
+int whisper_model_n_audio_layer(whisper_context *ctx) {
+    return ctx->fixture == "light-anchor" || ctx->fixture == "light-preview-budget" ||
+           ctx->fixture == "light-rollover-budget" ? 6 : 12;
+}
 int whisper_model_n_text_layer(whisper_context *) { return 12; }
 int whisper_n_audio_ctx(whisper_context *) { return 1500; }
 
@@ -46,6 +49,14 @@ int whisper_full(whisper_context *ctx, whisper_full_params params, const float *
     if (ctx->fixture == "endpoint" && params.audio_ctx != 0) return -1;
     ctx->words.clear();
     ctx->text.clear();
+    if ((ctx->fixture == "preview-budget" || ctx->fixture == "light-preview-budget") && params.single_segment) {
+        if (count <= 2 * 16000 && (params.audio_ctx <= 0 || params.audio_ctx > 224)) return 0;
+        if (count >= 5 * 16000 && params.audio_ctx < (count + 319) / 320 + 64) return 0;
+    }
+    if (count >= 20 * 16000 && (ctx->fixture == "rollover-budget" || ctx->fixture == "light-rollover-budget")) {
+        const int right_context = ctx->fixture == "rollover-budget" ? 100 : 64;
+        if (params.audio_ctx != (count + 319) / 320 + right_context) return 0;
+    }
     for (int i = 0; i < count; ++i) {
         const int sample = static_cast<int>(pcm[i] * 32768);
         const char *word = sample == 2000 ? u8" Gr\u00fc\u00df" : sample == 3000 ? " Okay." : sample == 4000 ? " encore" :
@@ -55,6 +66,10 @@ int whisper_full(whisper_context *ctx, whisper_full_params params, const float *
             word = params.initial_prompt && std::string_view(params.initial_prompt) == " here we" ? " go" : " went";
         }
         if (!word) continue;
+        // Model the collapsed second occurrence unless the endpoint uses
+        // compact audio context and allows segment timestamps.
+        if (ctx->fixture == "endpoint-repeat" && sample == 4000 && !ctx->words.empty() &&
+            (params.audio_ctx != 224 || params.no_timestamps || params.token_timestamps || params.single_segment)) continue;
         auto from = ctx->fixture == "untimed" ? -1 : i / 160;
         const int drift = count < 3 * 16000 && i < 2 * 16000 ?
                           ctx->fixture == "seam-later" ? 20 : ctx->fixture == "seam-earlier" ? -20 : 0 : 0;

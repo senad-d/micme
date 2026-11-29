@@ -2,6 +2,111 @@
 
 See the [replay procedure](README.md) and the [gate definitions](../../docs/specs/local-dictation-hardening.md#proof).
 
+## Issue #164: same-host CPU comparison
+
+**The delivered CPU worker used less ASR time and committed text sooner for both English models at both widths.** All four cells met the five-metric target in the delivery run; an independent replay met it in three. It uses less padded encoder work in drafts and light-model rollover, avoids an extra speculative decode just before rollover, and recovers the deliberately repeated “but now, but now” with a compact, timestamped endpoint decode on the deeper model. The existing English live and clip defaults are unchanged.
+
+### Build and inputs
+
+Measured 2026-11-29 using the [paced replay recipe](README.md#run-and-replay). A direct [GitHub main-ref lookup](https://api.github.com/repos/senad-d/micme/git/ref/heads/main) returned `refs/heads/main` at `d7db22a12992e0cd2f579e966d85b92e6ac567fc` at 17:38:11 UTC, matching clean local HEAD before the build. The original runner stopped all 41 live takes before capture: its mock Pi context lacked `sessionManager.getEntries()`. Both measured arms and all trials use the same empty-history stub. Corpus, pace, references, scorer, thresholds and matrix are unchanged.
+
+Same Ubuntu 24.04.5 LTS / Linux 7.0.0-44-generic x86_64 host throughout: Intel Core i5-7500 @ 3.40 GHz (AVX2/FMA/F16C), four physical/logical cores available, no CPU quota, 14.7 GiB RAM. Node 24.22.3, npm 11.19.1, FFmpeg 6.1.1, GCC/G++ 13.3.0, CMake 3.31.10. Separate static `-O3 -DNDEBUG` Release builds from whisper.cpp `96ec4d9823e9d0211944172da35f9f29134af990` (archive SHA-256 `4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7`), native CPU/OpenMP enabled, BLAS/Metal/CUDA/Vulkan/SYCL/RPC off. Both compared workers returned exactly `1` and LF for the protocol probe.
+
+The worker uses four ASR threads with the extension's passive OpenMP wait policy and one Silero thread, greedy best-of-one, no temperature fallback or residual Whisper context, 512-sample VAD windows (two-frame onset, 0.5/0.35 thresholds, 500 ms release), and a 20 s rollover. Clip runs four CPU threads, no VAD, on the same WAV and language. English is `en`, multilingual control `fr`, translation off. Each take loads a new worker; the OS file cache was not flushed. Refinement is off except the two separately recorded JFK arms. The source is fixed public WAV replay, not a physical mic.
+
+| Binary or input | SHA-256 |
+| --- | --- |
+| Baseline worker (17:53 UTC), current-main source | `afc845cf4b40fee4b81969b0d9062f2eb74d77efb99264daa115e728cb0c33a7` |
+| Delivered worker (trial 6, 21:31 UTC), same source revision plus the `native/live/decoder.cpp` changes in this delivery | `4111b1464e79a5611d2e336977fc13031d781e9200c524f52f3782c00abacbbf` |
+| `whisper-cli` (1.9.6-dev), shared | `e55d6a2c84f66f9203de8e7d4492da2762da564e1f5ce6458c9a26f80931cf13` |
+| `ggml-base.en.bin` | `a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002` |
+| `ggml-small.en.bin` | `c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d` |
+| `ggml-base.bin` (French) | `60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe` |
+| `ggml-silero-v5.1.2.bin` | `29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf` |
+| Continuous PCM (580,640 samples, 36.29 s; WAV header excluded) | `ff58760aeeeb52e6a61a850e9934207a7a4b4667f1a4e7255ad773efd8978bc7` |
+
+### Paced outcomes
+
+Cells are **main baseline → delivered worker**. ASR/audio is total paced `done.asrMs` divided by total audio time across five takes. Draft is onset to first correct visible pair (nearest-rank median / p95); commit is the mean time from capture start to the first actual editor write. WER is total edits / total reference words; passing runs use the unchanged visible-relevance gate. Decisions use stored precision before rounding.
+
+| Model | Columns | ASR s/audio s | First correct draft, median / p95 (s) | First commit (s) | Continuous WER | Passing runs out of 5 |
+| --- | ---: | --- | --- | --- | --- | --- |
+| `base.en` | 80 | 0.514 → 0.428 | 1.456 / 1.570 → 1.341 / 1.455 | 21.962 → 21.398 | 8.93% → 8.93% | 5 → 5 |
+| `base.en` | 40 | 0.499 → 0.429 | 1.454 / 1.457 → 1.447 / 1.452 | 21.823 → 21.381 | 8.93% → 8.93% | 5 → 5 |
+| `small.en` | 80 | 1.065 → 1.024 | 2.173 / 2.175 → 1.813 / 1.818 | 24.411 → 23.978 | 6.25% → 6.25% | 2 → 5 |
+| `small.en` | 40 | 1.076 → 1.030 | 2.173 / 2.173 → 1.720 / 1.844 | 24.537 → 23.952 | 6.25% → 6.25% | 3 → 5 |
+
+In the delivery run, ASR/audio, both draft quantiles and time to first commit improved in all four cells. `base.en` stayed at 5/5 at both widths; at 40 columns, each delivered take missed the isolated 16 s checkpoint (a clipped draft ending in “way-release visit to Donald”), versus one missed checkpoint across all baseline takes. `small.en` improved from 2/5 and 3/5 to 5/5, with fewer misses at both widths. Passing counts do not imply every checkpoint passed.
+
+An independent full matrix on the same host used the same delivered binary and frozen baseline. At 40 columns, the `base.en` first correct draft took **1,453.746 → 1,454.495 ms** at the median and **1,456.788 → 1,461.165 ms** at p95. Both still passed the responsiveness gate, but both increased under the predeclared comparison. The other three cells met the full target again. All four used less ASR time, committed sooner, kept their baseline continuous WER and passed 5/5 runs. The repeat and PCM controls passed again. These measurements do not distinguish a systematic draft delay from run-to-run variation.
+
+<details>
+<summary>Five continuous takes per cell, in run order</summary>
+
+| Arm | Model / columns | ASR s/audio s | Correct draft (s) | Commit (s) | Hits out of 16 |
+| --- | --- | --- | --- | --- | --- |
+| Baseline | `base.en` / 80 | .510, .496, .501, .513, .552 | 1.456, 1.570, 1.455, 1.460, 1.450 | 21.937, 22.014, 21.748, 21.955, 22.159 | 16, 16, 16, 16, 16 |
+| Baseline | `base.en` / 40 | .520, .497, .488, .503, .487 | 1.450, 1.447, 1.455, 1.454, 1.457 | 21.816, 21.770, 22.106, 21.739, 21.686 | 16, 15, 16, 16, 16 |
+| Baseline | `small.en` / 80 | 1.060, 1.071, 1.054, 1.057, 1.081 | 2.174, 2.060, 2.175, 2.173, 2.171 | 24.585, 24.121, 24.601, 24.480, 24.268 | 13, 11, 12, 14, 13 |
+| Baseline | `small.en` / 40 | 1.073, 1.073, 1.082, 1.076, 1.075 | 2.173, 2.057, 2.173, 2.171, 2.173 | 24.494, 24.208, 24.707, 24.702, 24.573 | 12, 13, 15, 14, 14 |
+| Delivered | `base.en` / 80 | .429, .435, .420, .429, .426 | 1.342, 1.455, 1.335, 1.334, 1.341 | 21.371, 21.553, 21.357, 21.349, 21.357 | 16, 16, 16, 16, 16 |
+| Delivered | `base.en` / 40 | .448, .448, .407, .412, .427 | 1.447, 1.451, 1.333, 1.452, 1.342 | 21.385, 21.454, 21.343, 21.327, 21.397 | 15, 15, 15, 15, 15 |
+| Delivered | `small.en` / 80 | 1.044, 1.011, 1.045, 1.003, 1.015 | 1.817, 1.813, 1.693, 1.818, 1.697 | 24.079, 24.041, 24.012, 23.853, 23.903 | 14, 15, 15, 15, 14 |
+| Delivered | `small.en` / 40 | 1.044, 1.042, 1.018, 1.028, 1.018 | 1.692, 1.697, 1.720, 1.820, 1.844 | 23.892, 23.939, 24.027, 23.979, 23.925 | 15, 15, 15, 15, 14 |
+
+</details>
+
+Across widths, `base.en` ASR/audio ranged 0.487–0.552 → 0.407–0.448; `small.en` ranged 1.054–1.082 → 1.003–1.045. Peak PCM lag ranges in samples were 24,000–29,120 → 19,200–23,040 and 58,240–66,240 → 59,200–62,400, respectively. `base.en` made 34–35 → 33–34 ASR calls per take; `small.en` made 27–28 in both arms. Each continuous take processed all 580,640 input samples and 1,135 VAD frames.
+
+### Isolated trials and controls
+
+Each trial ran the full matrix (41 live takes, 21 matched clip decodes). `base.en` and French passed the runner in every complete arm; the delivered worker also passes the independent `small.en` gate. The runner's overall exit alone is not the stricter issue comparison.
+
+| Trial | Worker change | Decision |
+| --- | --- | --- |
+| 1 | Size short draft context to available PCM | At 40 columns, `base.en` draft p95 rose 2.3 ms and mean first commit 94.9 ms; `small.en` mean first commit rose 82.7 ms. |
+| 2 | Use one shortened context margin for drafts and rollover | `small.en` continuous WER rose from 6.25% to 12.50% at both widths. Both first commits also regressed. |
+| 3 | Restore heavy rollover padding, also use it for the light model | Restored `small.en` WER, but `base.en` WER rose from 8.93% to 9.82% at both widths; `small.en` first commit regressed at 40 columns. |
+| 4 | Keep heavy rollover padding and reduce light rollover padding | Restored both WERs; `small.en` first commit at 80 columns rose from 24.411 s to 24.701 s. |
+| 5 | On trial 4's budget, skip an extra speculative decode within one preview interval of rollover | Improved the five-metric comparison at all four cells, but `small.en` still omitted one spoken repeat. Not deliverable on its own. |
+| 6 | On trial 5, use a 4.48 s encoder context and segment timestamps for isolated 2–4 s endpoints on deeper models | Kept: all four continuous cells met the comparison, both live repeats were exact, and all other controls passed. |
+
+- **Recognition:** JFK, short, quiet, paused speech and overload had 0% live WER for both weights in all complete arms. On the 112-word continuous reference, each baseline and delivered take scored `base.en` 8 substitutions + 2 deletions, `small.en` 5 substitutions + 2 deletions, no insertions. Matched clip scored 5 substitutions + 55 deletions (53.57%) and 4 substitutions + 54 deletions (51.79%). Both models captured the final year and no continuous seam added an unspoken repeat. Both separate JFK refinements scored 0%; French `base` returned “Paris.”
+- **Deliberate repeat:** `base.en` clip and live retained both occurrences throughout. `small.en` clip and baseline live each omitted one (2/11 words). Two baseline raw previews contained both before a later preview and endpoint omitted one; no rollover or editor reconciliation was involved. Timestamping alone, alternate search and leading silence did not recover it. The delivered `small.en` raw final and editor both returned “But now, but now it doesn't seem to matter very much.” with no extra words. The compact endpoint decodes the full voiced span; it never inserts old draft text.
+- **Bytes and delivery:** Every complete arm matched prepared PCM through `done` on 41/41 live takes, with exact ACKs, one feed in flight, correct editor/replay delivery and no auto-send. Delayed-feed catch-up occurred in both, with 3/10 → 3/8 catch-up frames for `base.en`/`small.en`. Silence, rain and immediate stop produced no visible, committed, replayed or sent words and made zero ASR calls in both weights.
+
+<details>
+<summary>Continuous final text (ten identical takes per model per arm)</summary>
+
+`base.en`, delivered:
+
+> But now it doesn't seem to matter very much. My uncle was delighted. For myself, Moody and dissatisfied, I appeared almost to expect a glimpse of the ghost of Hamlet. Mr. Morton seemed particularly struck with the account of Waverly's visit to Donald Bean-Lean. Give me my horse and arms, and wait for me here. I will go in quest of this night and dead or alive, I will make him keep his word plited to so great beauty." It was written in the upper Rangatata district of the Canterbury Province as it then was of New Zealand, an appeared at Christchurch in the press newspaper June 13, 1863.
+
+The `base.en` baseline differed in four places: “Donald B. Lean” instead of “Donald Bean-Lean”, “plated” instead of “plited”, lowercase “province”, and “and appeared” instead of “an appeared”. The edit count did not change.
+
+`small.en`, baseline and delivered:
+
+> But now it doesn't seem to matter very much. My uncle was delighted. For myself, moody and dissatisfied, I appeared almost to expect a glimpse of the ghost of Hamlet. Mr. Morton seemed particularly struck with the account of Waverly's visit to Donald Bean Lean. Give me my horse and arms, and wait for me here. I will go in quest of this night and dead or alive I will make him keep his word plighted to so great beauty." It was written in the Upper Rangitata district of the Canterbury Province as it then was of New Zealand and appeared at Christchurch in the press newspaper June 13, 1863.
+
+</details>
+
+### Where the time went
+
+Milliseconds per continuous take, averages over each five-take cell, **baseline → delivered worker**. Native load (including VAD startup probes) and first nonempty final to first actual editor write use paced timing. VAD, encoder, decoder graph, full ASR and rollover use a separate instrumented replay of *each take's own accepted feed ledger*: same frame types, sample ranges and PCM digest, ordered ACKs and exact finish cursor. These replays matched raw paced text and ranges on 41/41 takes in each arm. Decoder graph sums Whisper's decode, batch and prompt counters; it and encoder are inside ASR. Rollover is inclusive; its ASR is also inside full ASR, so these columns must not be added.
+
+| Model / columns | Load | VAD | Encoder | Decoder graph | ASR | Rollover (of which ASR) | Final → editor |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `base.en` / 80 | 111 → 107 | 256 → 261 | 8,036 → 6,897 | 6,145 → 5,979 | 15,394 → 14,049 | 1,585 (1,585) → 1,216 (1,215) | 0.26 → 0.29 |
+| `base.en` / 40 | 111 → 109 | 256 → 260 | 8,022 → 6,767 | 6,199 → 5,957 | 15,445 → 13,891 | 1,530 (1,530) → 1,250 (1,250) | 0.25 → 0.21 |
+| `small.en` / 80 | 264 → 265 | 234 → 240 | 25,536 → 23,018 | 11,318 → 12,376 | 37,797 → 36,389 | 3,656 (3,656) → 3,738 (3,738) | 0.23 → 0.21 |
+| `small.en` / 40 | 264 → 269 | 234 → 238 | 25,514 → 23,163 | 11,661 → 12,441 | 38,138 → 36,605 | 3,684 (3,684) → 3,689 (3,689) | 0.23 → 0.29 |
+
+Waiting to reach the 20 s audio boundary and running the rollover decode account for the long wait for the first editor commit; delivery after the native final took less than a millisecond on average. From last PCM to last worker final, the continuous baseline → delivered range was 0.863–1.473 → 0.917–1.095 s for `base.en`, and 3.925–4.943 → 4.023–4.659 s for `small.en`. Last PCM to `done` was 0.869–1.479 → 0.926–1.100 s and 3.932–4.945 → 4.028–4.661 s, respectively. Stop to command return was 0.903–1.507 → 0.959–1.131 s and 3.986–5.002 → 4.074–4.715 s. Peak worker RSS ranged 249,152–250,508 KiB (`base.en`) and 653,400–654,520 KiB (`small.en`) across the two arms.
+
+On the same first 80-column baseline ledger for each weight, the delivered **diagnostic** build reduced encoder time from 7.702 to 6.788 s and full ASR from 15.175 to 14.023 s for `base.en` (34 → 33 ASR calls); for `small.en`, from 25.148 to 21.655 s and 37.322 to 34.485 s (27 → 26 calls). The `small.en` same-ledger repeat endpoint re-decoded the full span in the compact mode and recovered both occurrences. These are workload-controlled replays, not paced acceptance numbers. The instrumented worker hashes (`ba1f47bd6a961096d738b01d8ef65ec1badc0bbd7749d0d3dc611536ddb4e8a6` for stock, `b12f114f7687ebc049ef6069364e88e8484e5a5754783585153a6259ed9da325` for delivery) are separate from the binaries in the timed comparison.
+
+**Default decision:** Keep the existing split. Unconfigured English **live** already uses `base.en`, the only weight whose ASR/audio was below 1 in every continuous take. English **clip** still defaults to `small.en`; it is not constrained by a live preview deadline. Live `small.en` now keeps the repeat and still has lower continuous WER, but did not keep up with continuous speech on this host. No model default or explicit override changed.
+
 ## Independent rerun: `base.en` passes during continuous speech
 
 On the four-core i5-7500, `base.en` passed every timed checkpoint while speech was still in progress, with refinement off. Two separate Release builds produced the same worker (SHA-256 `e624c8d1c4594b61367afa30ac8ef60a2c2a89433af38c6bb2a386b9a65a10fe`); both full matrices passed with `base.en`. The decoder now reuses an acoustic boundary for lighter-model draft windows and waits for more speech or agreement before displaying an uncertain suffix. The audio, references, timed scorer and thresholds did not change. The separate final-year check rejects “eighteen sixty four. Three.”
