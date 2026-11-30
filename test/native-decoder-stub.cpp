@@ -36,7 +36,9 @@ void whisper_free(whisper_context *ctx) { delete ctx; }
 int whisper_lang_id(const char *code) { return std::string_view(code) == "en" ? 0 : -1; }
 const char *whisper_lang_str(int id) { return id == 0 ? "en" : nullptr; }
 int whisper_is_multilingual(whisper_context *) { return 0; }
-int whisper_model_n_audio_layer(whisper_context *ctx) { return ctx->fixture == "light-anchor" ? 6 : 12; }
+int whisper_model_n_audio_layer(whisper_context *ctx) {
+    return ctx->fixture == "light-anchor" || ctx->fixture == "light-rollover" ? 6 : 12;
+}
 int whisper_model_n_text_layer(whisper_context *) { return 12; }
 int whisper_n_audio_ctx(whisper_context *) { return 1500; }
 
@@ -44,10 +46,19 @@ whisper_full_params whisper_full_default_params(whisper_sampling_strategy) { ret
 int whisper_full(whisper_context *ctx, whisper_full_params params, const float *pcm, int count) {
     if (ctx->fixture == "fail-inference") return -1;
     if (ctx->fixture == "endpoint" && params.audio_ctx != 0) return -1;
+    if (ctx->fixture == "bounded-draft" && params.single_segment) {
+        const int positions = (count + 319) / 320;
+        if (count > 5 * 16000 || params.audio_ctx < positions + 64 || params.audio_ctx > 314 ||
+            (count <= 2 * 16000 && params.audio_ctx > 224)) return -1;
+    }
+    if (ctx->fixture == "light-rollover" && count == 20 * 16000 && params.token_timestamps &&
+        (params.audio_ctx < 1000 || params.audio_ctx > 1100)) return -1;
     ctx->words.clear();
     ctx->text.clear();
     for (int i = 0; i < count; ++i) {
         const int sample = static_cast<int>(pcm[i] * 32768);
+        if (ctx->fixture == "compact-endpoint" && sample == 2000 && i < 8000 &&
+            (params.no_timestamps || params.audio_ctx != 224)) continue;
         const char *word = sample == 2000 ? u8" Gr\u00fc\u00df" : sample == 3000 ? " Okay." : sample == 4000 ? " encore" :
                            sample == 5000 ? " here" : sample == 6000 ? " we" : sample == 7000 ? " go" :
                            sample == 8000 ? " again" : nullptr;

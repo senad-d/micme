@@ -134,9 +134,9 @@ function voiced(samples, markers) {
 	return pcm;
 }
 
-function frames(pcm, kind) {
+function frames(pcm, kind, bytes = 8_000) {
 	const chunks = [];
-	for (let i = 0; i < pcm.length; i += 8_000) chunks.push(feed(pcm.subarray(i, i + 8_000), kind));
+	for (let i = 0; i < pcm.length; i += bytes) chunks.push(feed(pcm.subarray(i, i + bytes), kind));
 	return chunks;
 }
 
@@ -167,6 +167,14 @@ test("a short endpoint uses native encoder context even when no preview ran", ()
 	assert.equal(events.at(-1).through, 16_000);
 });
 
+test("an isolated endpoint keeps both spoken occurrences without a draft", () => {
+	const pcm = voiced(3.25 * 16_000, [[0.25, 2000], [0.9, 2000], [1.3, 3000]]);
+	const events = invokeStub("compact-endpoint", Buffer.concat([...frames(pcm, 2), finish]), true);
+	assert.equal(events.some(({ type }) => type === "partial"), false);
+	const finals = events.filter(({ type }) => type === "final");
+	assert.deepEqual(finals, [{ type: "final", from: 0, to: pcm.length / 2, text: " Grüß Grüß Okay." }]);
+});
+
 test("the first preview after backlog uses recent audio without discarding the onset from finals", () => {
 	const pcm = voiced(15 * 16_000, [[0.55, 2000], [14.6, 3000]]);
 	const input = Buffer.concat([...frames(pcm.subarray(0, -8000), 2), feed(pcm.subarray(-8000)), finish]);
@@ -177,6 +185,33 @@ test("the first preview after backlog uses recent audio without discarding the o
 	assert.equal(partials[0].text.trim(), "Okay.");
 	assert.equal(events.find(({ type }) => type === "final").text.trim(), "Grüß Okay.");
 	assert.equal(events.at(-1).through, 15 * 16_000);
+});
+
+test("bounded draft inference still emits recent text and leaves older speech for the final", () => {
+	const pcm = voiced(12 * 16_000, [[0.55, 2000], [10.6, 3000]]);
+	const events = invokeStub("bounded-draft", Buffer.concat([...frames(pcm), finish]), true);
+	const drafts = events.filter(({ type }) => type === "partial");
+	assert.equal(drafts[0].text.trim(), "Grüß");
+	assert.ok(drafts.some(({ text, from }) => from > 0 && text.trim() === "Okay."));
+	assert.equal(events.find(({ type }) => type === "final").text.trim(), "Grüß Okay.");
+});
+
+test("a pending rollover replaces the last speculative draft without losing the next draft", () => {
+	const pcm = voiced(20.25 * 16_000, [[0.55, 2000], [18.7, 3000], [19.45, 4000]]);
+	const events = invokeStub("timed", Buffer.concat([...frames(pcm, 1, 1024), finish]), true);
+	const index = events.findIndex(({ type }) => type === "final");
+	const partials = events.slice(0, index).filter(({ type }) => type === "partial");
+	assert.ok(partials.length > 1);
+	assert.ok(partials.every(({ to }) => to < 19 * 16_000));
+	assert.equal(events[index].text.trim(), "Grüß Okay.");
+	assert.deepEqual(events[index + 1], { type: "partial", from: 19 * 16_000, to: 20 * 16_000, text: " encore" });
+});
+
+test("a lightweight rollover confirms older words with an encoder window fitted to its PCM", () => {
+	const events = speak("light-rollover");
+	const finals = events.filter(({ type }) => type === "final");
+	assert.deepEqual(finals.map(({ text }) => text.trim()), ["Grüß Okay. encore", "encore"]);
+	assert.equal(finals[1].from, finals[0].to);
 });
 
 test("a weak draft suffix is deferred until the same words recur at the same times", () => {

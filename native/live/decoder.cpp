@@ -37,6 +37,7 @@ constexpr int resume_gap = 5 * rate / 4; // Measured from the previous final's p
 constexpr std::size_t resume_prompt_bytes = 256;
 constexpr int resume_prompt_tokens = 32;
 constexpr int preview_step = ((rate + vad_frame - 1) / vad_frame) * vad_frame;
+constexpr int encoder_frame = rate / 50; // Whisper encodes one position per 20 ms.
 constexpr std::size_t max_line = 64 * 1024;
 
 struct Diagnostics {
@@ -387,7 +388,10 @@ public:
             const bool previews = type == 1;
             detect((received_ - scanned_) / vad_frame * vad_frame, false, previews);
             const auto end = quiet_since_ < 0 ? scanned_ : std::min(scanned_, quiet_since_ + tail);
-            if (previews && active_ && voiced_ >= rate && end - preview_at_ >= preview_step) preview(end);
+            // A rollover can supply its own draft. Leave the worker free to
+            // confirm that span instead of starting another speculative pass.
+            const bool before_rollover = scanned_ - frontier_ < rollover - preview_step;
+            if (previews && active_ && before_rollover && voiced_ >= rate && end - preview_at_ >= preview_step) preview(end);
             trim_idle_audio();
             emit("{\"type\":\"ack\",\"through\":" + std::to_string(received_) + "}");
         }
@@ -415,7 +419,7 @@ private:
         whisper_vad_reset_state(vad_.get());
     }
 
-    Sample preview_limit() const { return heavy_encoder_ ? 13 * rate / 2 : 8 * rate; }
+    Sample preview_limit() const { return heavy_encoder_ ? 5 * rate : 8 * rate; }
 
     // Keep the left edge stable between drafts. Once the budget is spent,
     // restart at a brief acoustic break with enough earlier context, instead
@@ -485,24 +489,31 @@ private:
         params.print_progress = params.print_realtime = params.print_timestamps = params.print_special = false;
         params.language = language_.c_str();
         params.translate = translate_;
-        // A shortened encoder can change recognition on brief VAD spans.
-        // Keep native context there. Drafts have a fixed budget; rollover
-        // already has a long voiced window and needs to unblock the next draft.
-        if (drafting && heavy_encoder_) {
-            // Avoid serial re-encodes of the same draft on deeper models.
-            params.audio_ctx = std::min(whisper_n_audio_ctx(asr_.get()), 420);
+        const auto model_context = whisper_n_audio_ctx(asr_.get());
+        if (mode != Decode::Endpoint) {
+            // Fit the PCM in a rolling window without encoding unused padding.
+            // Deeper encoders need more right context for confirmed cuts.
+            const auto frames = static_cast<int>((length + encoder_frame - 1) / encoder_frame);
+            const auto right_context = !drafting && heavy_encoder_ ? 100 : 64;
+            params.audio_ctx = std::min(model_context, std::max(224, frames + right_context));
+        }
+        if (drafting) {
             params.single_segment = true;
-            params.max_tokens = 80;
-        } else if (drafting) {
-            params.audio_ctx = std::min(whisper_n_audio_ctx(asr_.get()),
-                                        std::max(384, static_cast<int>((length + 319) / 320) + 100));
-            params.single_segment = true;
-            params.max_tokens = 72;
+            params.max_tokens = heavy_encoder_ ? 80 : 72;
         } else if (mode == Decode::Rollover && heavy_encoder_) {
-            params.audio_ctx = std::min(whisper_n_audio_ctx(asr_.get()), static_cast<int>((length + 319) / 320) + 100);
             params.single_segment = true;
         }
         params.no_timestamps = mode == Decode::Endpoint && !need_times;
+        // Short, isolated speech can lose repeated words when a deeper
+        // encoder sees mostly padding. Decode the entire endpoint with
+        // segment timestamps and at least 480 ms of right context. Keep
+        // the native context for briefer, resumed and overlapped endpoints.
+        constexpr int compact_endpoint_context = 224;
+        if (heavy_encoder_ && params.no_timestamps && !translate_ && resume_prompt_.empty() &&
+            length >= 2 * rate && length <= 4 * rate && model_context >= compact_endpoint_context) {
+            params.audio_ctx = compact_endpoint_context;
+            params.no_timestamps = false;
+        }
         const float *pcm = audio_.data() + (start_sample - audio_start_);
         std::array<float, rate / 10> short_window{};
         if (length < static_cast<Sample>(short_window.size())) {
