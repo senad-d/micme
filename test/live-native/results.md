@@ -134,7 +134,7 @@ This confirms the difference between an empty ANSI redraw and a literal sentinel
 
 ## Issue #168: same-host CPU comparison (2026-11-30)
 
-Both English live models used less ASR time and delivered the first correct draft and first confirmed edit sooner in all four model/width cells. Final continuous WER was unchanged. `small.en` now passes all five relevance runs at each width and retains the spoken repeat; one of its ten continuous takes still needed more than one ASR second per audio second. These are fresh runs, not a comparison with the historical snapshots above.
+Both English live models used less ASR time and delivered the first correct draft and first confirmed edit sooner in all four model/width cells. Final continuous WER was unchanged. In the scored final matrix, `small.en` passed all five relevance runs at each width and retained the spoken repeat; one of its ten continuous takes still needed more than one ASR second per audio second. These are fresh runs, not a comparison with the historical snapshots above.
 
 ### Host, build and input identities
 
@@ -176,6 +176,8 @@ Each row compares all five unrefined runs of the 36.29 s continuous case for tha
 | `small.en` | 40 | 1.073521 → 0.983608 (−0.089912) | 2177.153 → 1695.448 (−481.705) | 2416.798 → 1813.903 (−602.895) | 24385.496 → 24019.658 (−365.838) | 6.250 → 6.250 (0) | 3 → 5 (+2) | 14 → 10 (−4) |
 
 The issue's floor passes without rounding or tolerance: at least one strict gain per model, no worse declared metric in any cell, and no loss of a previously passing gate. Miss counts diagnose the run-level relevance gate; they are not a separate floor metric. In particular, the five new `base.en`/40 misses are one isolated miss per take, not five failed runs. `base.en` is below 1 ASR s/audio s in all ten takes; `small.en` improves from zero to nine of ten. Its final 80-column range is 0.977624–1.004980 and 40-column range is 0.971988–0.995284.
+
+A separate same-host rerun of both legs also met the four-cell floor, but not every `small.en` result repeated: relevance improved from 3/5 to 4/5 at 80 columns and from 1/5 to 5/5 at 40, and seven of ten final takes used less than one ASR second per audio second. Both models retained the spoken repeat. The rerun is not pooled with the scored comparison.
 
 Below, values are in recorded run order. Each take had 16 checkpoints and 112 reference words. Per-take final substitutions/deletions/insertions in both legs and both widths were 8/2/0 for `base.en` (50/560 edits per cell) and 5/2/0 for `small.en` (35/560). Asterisks mark takes that failed relevance.
 
