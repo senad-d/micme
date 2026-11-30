@@ -134,7 +134,7 @@ This confirms the difference between an empty ANSI redraw and a literal sentinel
 
 ## Issue #168: same-host CPU comparison (2026-11-30)
 
-Both English live models used less ASR time and delivered the first correct draft and first confirmed edit sooner in all four model/width cells. Final continuous WER was unchanged. In the scored final matrix, `small.en` passed all five relevance runs at each width and retained the spoken repeat; one of its ten continuous takes still needed more than one ASR second per audio second. These are fresh runs, not a comparison with the historical snapshots above.
+Both English live models used less ASR time and delivered the first correct draft and first confirmed edit sooner in all four model/width cells. Final continuous WER was unchanged. The [H2 follow-up](#earlier-confirmation-follow-up-h2) evaluated three earlier-confirmation policies against the same frozen main; none preserved both the paced results and the native contracts. The original scored worker below remains the shipped policy.
 
 ### Host, build and input identities
 
@@ -224,11 +224,11 @@ A separate instrumented CPU build replayed each scored run's exact PCM and order
 These are sums of measured wall intervals, not CPU-seconds or a single critical path. Excluding overlap, the total was 665.789 → 593.969 s; do not add inclusive rollover to ASR or treat the 20 s audio horizon as compute. Preview ASR fell from 454.948 s/604 calls to 400.264 s/633 calls, led by preview encoding (286.034 → 236.378 s) even with more calls. Rollover ASR fell from 52.725 to 49.919 s (20 calls in each leg); endpoint ASR fell from 135.293 to 119.500 s (55 calls in each leg). On the same repeat PCM, the isolated `small.en` endpoint dropped from 3.469 to 0.626 s in the diagnostic replay. Stock ASR residual, Silero graph, load and VAD framing/setup were only 4.66%, 2.08%, 1.12% and 0.23% of exclusive measured time respectively; the VAD and activation policies were left alone.
 
 - **First draft:** the first preview feed still arrived about 1.384–1.427 s from capture start. Its native inference fell from 234–368 to 159–207 ms for base and from 894–1007 to 509–618 ms for small. In the final scored runs, correct raw partial → matching widget write took 3.381–116.169 ms; the existing 120 ms widget update path was not changed.
-- **First confirmed edit:** the rollover still became eligible at sample 321,536 (20.096 s nominal audio). The feed triggering the first nonempty final arrived at 20.104–20.125 s for base and 20.110–20.137 s for small, versus baseline maxima of 20.444 and 20.914 s. Feed → native final took 1.195–1.306 s (base) and 3.678–4.407 s (small); final → editor took 0.179–0.422 ms and 0.197–0.267 ms. For example, the slowest final `small.en`/40 take fed through sample 321,600 at 20.110 s, emitted `[1120, 303520)` at 24.517 s, and wrote it 0.233 ms later. All final base edits came at 21.314–21.423 s, below the historical 21.65 s lower edge. The small means improved at both widths, but native confirmation still dominates the wait after the feed; moving the audio boundary or rewriting the editor was not justified by those measurements.
+- **First confirmed edit:** the rollover still became eligible at sample 321,536 (20.096 s nominal audio). The feed triggering the first nonempty final arrived at 20.104–20.125 s for base and 20.110–20.137 s for small, versus baseline maxima of 20.444 and 20.914 s. Feed → native final took 1.195–1.306 s (base) and 3.678–4.407 s (small); final → editor took 0.179–0.422 ms and 0.197–0.267 ms. For example, the slowest final `small.en`/40 take fed through sample 321,600 at 20.110 s, emitted `[1120, 303520)` at 24.517 s, and wrote it 0.233 ms later. All final base edits came at 21.314–21.423 s, below the historical 21.65 s lower edge. The small means improved at both widths, but those measurements did not move the confirmation horizon. The dominant wait is for audio and native confirmation, not editor delivery; see the [earlier-cut follow-up](#earlier-confirmation-follow-up-h2).
 
 ### Isolated trials and remaining gaps
 
-The final worker fits encoder context to the PCM in rolling windows. It uses a bounded 5 s preview window for deeper encoders and keeps the established 8 s acoustic lookback and anchor for lighter ones. It skips an ordinary speculative pass in the final preview interval before rollover, which can supply its own next draft. For unprompted, untranslated, nonoverlapping 2–4 s endpoints on deeper encoders, it enables segment timestamps with a compact context (224 encoder positions) while decoding the entire original span. It does not change capture, seam ownership, or the widget/editor path.
+The worker scored above fits encoder context to the PCM in rolling windows. It uses a bounded 5 s preview window for deeper encoders and keeps the established 8 s acoustic lookback and anchor for lighter ones. It skips an ordinary speculative pass in the final preview interval before rollover, which can supply its own next draft. For unprompted, untranslated, nonoverlapping 2–4 s endpoints on deeper encoders, it enables segment timestamps with a compact context (224 encoder positions) while decoding the entire original span. It does not change capture, seam ownership, or the widget/editor path.
 
 Each numbered trial ran the full paced matrix; failed variants were discarded before the next retained change. The prefix identifies the scored worker within this trial series.
 
@@ -244,10 +244,61 @@ Each numbered trial ran the full paced matrix; failed variants were discarded be
 | 8 / `e4241d98f37c` | Compact timestamped isolated endpoints on trial 6 | Reverted even though both live repeats were correct: small/80 mean first edit was 54 ms above the freeze. |
 | 9 / `4675af6add7d` | Reserve the final ordinary preview interval for rollover on trial 6 | Retained: 20/20 below 1 and four-cell floor held; small still lost the repeat. |
 | 10 / `587e581e6da4` | Reapply trial 8's endpoint fix on trial 9 | Both repeats correct, floor and controls pass; small/80 relevance was 4/5 and one take was ≥1. The independently rebuilt identical worker was rerun in full for the final rows above, not scored with trial 10's data. |
+| 11 / `1a1ef51eb730` | Try a 12 s first rollover on the retained worker; otherwise use the ordinary rollover policy | Rejected: reduced the mean draft-to-edit gap by 8.2–9.0 s vs retained, but WER rose in every cell and `small.en`/40 relevance fell from 5/5 to 4/5. |
+| 12 / `7fc74e120a6d` | Confirm a timed prefix at roughly 8 s without moving the ordinary rollover or trimming its input | Rejected: an early final in 10/10 base but only 3/10 small takes; those three lost words at the new seam, and `small.en`/40 relevance fell to 3/5. |
+| 13 / `438c21a2d17f` | Use a sentence-ending cut anchor and reserve the preview interval before the first confirmation | Rejected: all 20 first finals moved earlier with unchanged WER and 5/5 relevance per cell, but the unchanged native brief-pause/acoustic-anchor contract failed. |
 
 The final `small.en`/80 run at 1.004980 still misses the every-take compute aim; trial 7 shows why the faster endpoint alternative was not retained. Small missed 18 of 160 checkpoints vs 30 of 160 on the freeze. For example, at 8.270 s in final small/80 take 3, captured PCM was ACKed through sample 124,160 but the most recent native partial only reached 108,032. Other misses fall around rollover and late previews. In final base/40, all five misses were at 16.270 s: the raw partial already said `way-release` and the clipped line had 4/6 precision despite a recent match. These are native draft availability and lexical errors, not an editor regression or a claim that every relevant run has perfect drafts. Continuous WER remains a separate recognition gap; the faster trial 7 endpoint traded away accuracy, and no text or scoring was rewritten to compensate.
 
 For audit, identify a take by model, case, columns, repeat ordinal within that width and refinement setting. The scored JSONs identified above carry exact scores, clip results and capture/wire trace references. The six timings per run in `stages.tsv` and the native replay ledgers support the stage totals; `continuous-causes.jsonl` pairs each first draft, miss, first nonempty final and first edit. The numbered trial records retain their build, full JSON, traces and rejection/retention decision. The older `runs.jsonl` and `reference-checkpoints.tsv` are historical, not raw data for this comparison.
+
+### Earlier confirmation follow-up (H2)
+
+The target is to shorten the wait **after the first correct visible draft** in each model/width cell, without regressing continuous WER, relevance, or the controls, and without slowing drafts versus frozen main. The historical 21.65 s capture-to-commit threshold does not measure that wait. For each take, subtract the capture-relative first correct widget-write time (`firstCorrectMs` + 270 ms speech onset) from the first nonempty confirmed editor-write time (`firstCommitMs`). Take the mean and range of those five paired differences per cell, not the difference between independently ranked latencies. Keep the original capture-to-commit statistic and the four-cell floor as separate checks.
+
+| Model | Columns | Frozen gap (s) | Original retained gap (s) | Trial 11 gap (s) | Trial 12 gap (s) | Trial 13 gap (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `base.en` | 80 | 20.076 (19.937–20.224) | 19.712 (19.604–19.783) | 11.517 (11.396–11.634) | 6.978 (6.914–7.062) | 6.989 (6.860–7.063) |
+| `base.en` | 40 | 20.245 (20.052–20.766) | 19.707 (19.594–19.814) | 11.422 (11.271–11.541) | 7.035 (6.931–7.149) | 6.914 (6.807–6.992) |
+| `small.en` | 80 | 21.857 (21.418–22.300) | 21.878 (21.762–22.011) | 12.867 (12.257–13.348) | 19.216 (8.181–22.099) | 7.667 (7.622–7.721) |
+| `small.en` | 40 | 21.868 (21.506–22.138) | 22.032 (21.731–22.552) | 13.312 (13.201–13.526) | 16.499 (8.217–22.200) | 7.694 (7.595–7.849) |
+
+The retained worker lowered capture-to-commit in every cell. `small.en`'s first correct drafts moved earlier by more than its first edits did, so its user-visible wait after the draft actually grew by 21 ms at 80 columns and 164 ms at 40.
+
+The follow-up ran the same full paced matrix serially on the same host against the frozen `7183d7fb9512…` report above, without changing its runner, scorer, reference, configuration, or gates. All variants are compared with worker `587e581e6da4…` as the retained product. They test an earlier *owned* final from fresh timed inference on English-only weights, not promotion of a draft. Trial 11 uses the existing overlap and re-anchors the following acoustic window at the earlier cut. Trial 12 only advances text ownership: it attempts the first cut at around 8 s in a preview-enabled feed, holds about 2 s of right context, and leaves the PCM and timing of the ordinary 20 s decode intact. Both fall back to the ordinary limit if they cannot place owned words.
+
+| Trial | Model | Columns | Mean ASR s/audio s | Draft p50 / p95 (ms) | Mean first edit (ms) | Final WER | Relevance runs / 5 | Misses / 80 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 11 | `base.en` | 80 | 0.442735 | 1336.96 / 1462.91 | 13170.15 | 55/560 (9.821%) | 5 | 5 |
+| 11 | `base.en` | 40 | 0.447302 | 1340.64 / 1457.94 | 13074.15 | 55/560 (9.821%) | 5 | 9 |
+| 11 | `small.en` | 80 | 0.970737 | 1697.06 / 1813.28 | 14859.55 | 50/560 (8.929%) | 5 | 9 |
+| 11 | `small.en` | 40 | 0.965233 | 1813.55 / 1933.02 | 15396.82 | 50/560 (8.929%) | 4 | 13 |
+| 12 | `base.en` | 80 | 0.436648 | 1455.18 / 1456.93 | 8678.67 | 50/560 (8.929%) | 5 | 0 |
+| 12 | `base.en` | 40 | 0.428272 | 1339.66 / 1454.76 | 8686.94 | 50/560 (8.929%) | 5 | 4 |
+| 12 | `small.en` | 80 | 0.980199 | 1720.25 / 1818.61 | 21231.51 | 38/560 (6.786%) | 5 | 7 |
+| 12 | `small.en` | 40 | 0.987362 | 1813.85 / 1817.19 | 18559.50 | 41/560 (7.321%) | 3 | 14 |
+| 13 | `base.en` | 80 | 0.440630 | 1338.68 / 1445.80 | 8620.16 | 50/560 (8.929%) | 5 | 0 |
+| 13 | `base.en` | 40 | 0.427485 | 1449.37 / 1483.62 | 8617.94 | 50/560 (8.929%) | 5 | 5 |
+| 13 | `small.en` | 80 | 0.988887 | 1814.06 / 1932.68 | 9749.50 | 35/560 (6.250%) | 5 | 7 |
+| 13 | `small.en` | 40 | 0.990283 | 1813.10 / 1826.40 | 9754.89 | 35/560 (6.250%) | 5 | 8 |
+
+Trial 11 moved the first native final from the 20 s rollover to the earlier cut in all 20 continuous runs. It confirmed `[1120, 175040)` for `base.en` and `[1120, 177120)` for `small.en`. The containing feeds arrived at 12.322–12.490 s and 12.148–13.450 s, respectively; the editor followed the nonempty final within 1.2 ms. Changing the later inference windows also changed raw recognition: for example, `base.en` read “dead or alive” as “deader alive.” Compared with frozen main, it added one edit per base take and three per small take. Runner exit 0 did not waive the stricter four-cell comparison.
+
+Trial 12 hit the earlier cut in all base takes and three small takes (one at 80 columns, two at 40). It confirmed `[1120, 97120)` for base after a feed at 8.169–8.293 s, and `[1120, 96800)` in the three small takes after a feed at 8.734–8.806 s. The other seven small takes kept the ordinary cut. In its three early takes, small's first final ended “delighted. For” and its next final began “dissatisfied”; neither owned “myself, moody and.” The missing words are already absent from the native finals. They are not dropped by the editor or a new draft-scoring rule.
+
+Trial 13 keeps the original acoustic window and only advances ownership at a timed sentence-ending word, with approximately 2 s of right context. It skips starting a competing preview just before the early decode. When there is no eligible boundary, during catch-up-only feeds, or after an ordinary endpoint, the original confirmation path remains available. The first nonempty finals covered `[1120, 70240)` for base and `[1120, 74720)` for small in every continuous take. Their feeds arrived at 8.104–8.135 s and 8.102–8.144 s, respectively. Feed to native final took 456–578 ms for base and 1547–1741 ms for small. All four cells meet the unrounded floor against frozen main. The extra decode costs some ASR time versus the original retained build, and its draft p50 or p95 is slightly slower in some cells than on that build, but both draft ranks and mean ASR/audio still improve on frozen main in every cell.
+
+Each trial covered 41 live operations with byte-identical PCM, one feed in flight, exact ACKs, and correct delivery/replay; all 21 matched clip transcriptions were unchanged. Each retained the ordered onset and terminal year, the voiced repeat, the short and quiet controls, the paced pause, JFK unrefined/refined, overload catch-up, and same-language French. Silence, rain and immediate stop stayed word-free with zero ASR calls. The scored report SHA-256s start `e281f9f162ee` (11, 15:01–15:18 UTC), `7cc7ca3f6138` (12, 15:19–15:36 UTC), and `3d24ed558545` (13, 15:36–15:53 UTC).
+
+#### Accepted
+
+- **H2 — delay from first correct draft to first confirmed edit.** Trial 11 shortened the mean wait by 8.2–9.0 s versus the retained worker but worsened final WER in all four cells. Trial 12 reached the early cut in only three small-model takes, losing three words in each. Trial 13 lowered the mean gap to 6.9–7.7 s with unchanged WER and 5/5 relevance in every paced cell. However, reserving the preview interval also changed draft timing when no early sentence could be confirmed: the existing brief-pause fixture no longer produced the anchored draft containing both recent words. The retained worker starts that draft at sample 81,152 inside the pause; the trial does not display the pair until a draft starting at 87,936, after the pause. The earlier policy was not shipped. No thresholds or fixtures were changed.
+
+#### Not done
+
+- **Earlier ownership without losing a control:** the original rollover remains. The mean draft-to-edit gap is 19.7 s for `base.en` and 21.9–22.0 s for `small.en`; a faster capture-to-edit number does not close H2.
+- **Every small-model take faster than real time:** in the scored matrix, 9/10 retained `small.en` takes were below 1 ASR s/audio s; the remaining take reached 1.004980 at 80 columns. All ten passed relevance despite individual checkpoint misses.
+- **Continuous recognition accuracy:** final WER remains 8.929% for `base.en` and 6.250% for `small.en`.
 
 ### Model defaults
 
