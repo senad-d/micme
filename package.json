@@ -92,7 +92,7 @@
     "@earendil-works/pi-tui": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-tui": "1.6.1",
     "@eslint/js": "^10.0.1",
     "@oh-my-pi/pi-coding-agent": "19.2.1",
