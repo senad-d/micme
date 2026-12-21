@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 
-const SUPPORTED_PI_VERSION = "1.9.1";
+const SUPPORTED_PI_VERSION = "1.10.0";
 
 async function readInstalledManifest(packageName) {
 	const path = join(process.cwd(), "node_modules", ...packageName.split("/"), "package.json");
